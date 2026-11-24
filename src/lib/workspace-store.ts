@@ -12,6 +12,7 @@ import {
   resolveColumns,
   type SheetRow,
 } from "./workspace";
+import { payRemainder } from "./deal-payments";
 import { parseCalendarDate } from "./dates";
 
 export async function storeSheetRow(
@@ -52,6 +53,8 @@ export async function storeSheetRow(
       : !can(u, "deals.create")
   )
     throw new Error("Недостаточно прав");
+  if(existing && !existing.amountsExplicit && (values.received || values.paid || values.net)) throw new Error("Для этой сделки используются проценты. Платежи записываются в карточке сделки.");
+  if(existing?.amountsExplicit && !(values.received && values.paid && values.net)) throw new Error("Сохраните точные суммы получения, выплаты и остатка");
   const missing = issues(values, columns);
   if (existing && missing.length)
     throw new Error("Для изменения сделки заполните: " + missing.join(", "));
@@ -66,6 +69,11 @@ export async function storeSheetRow(
       "clientRate",
     ])
       fd.set(k, values[k]);
+    const exact = !!(values.received || values.paid || values.net);
+    if(exact) {
+      fd.set("received",values.received);fd.set("paid",values.paid);
+      fd.set("partnerRate","0");fd.set("clientRate","0");
+    }
     // Find by exact name after the user selects/types it; ambiguous names require an explicit ID.
     for (const role of ["client", "partner"] as const) {
       const name = values[role];
@@ -122,6 +130,7 @@ export async function storeSheetRow(
         )
       ) {
         await editDeal(tx, u, existing.id, {
+          ...(existing.amountsExplicit ? {received:Number(values.received.replace(",",".")),paid:Number(values.paid.replace(",","."))} : {}),
           version: r.dealVersion,
           title: values.title,
           clientId: String(fd.get("clientId")),
@@ -136,6 +145,11 @@ export async function storeSheetRow(
           waitingReason: existing.waitingReason,
         });
       }
+    }
+    if(exact && !existing) {
+      const date = new Date(`${values.transactionDate || values.dealDate}T12:00:00+05:00`);
+      await payRemainder(tx,u,dealId!,"PARTNER_TO_US",date,"Импорт Excel");
+      await payRemainder(tx,u,dealId!,"US_TO_CLIENT",date,"Импорт Excel");
     }
     const status = statusCode(values.status)!;
     if (status !== (existing?.status || "NEW"))

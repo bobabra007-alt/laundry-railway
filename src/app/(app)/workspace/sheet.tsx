@@ -39,6 +39,8 @@ export default function Workspace(p: Props) {
   const [tab, setTab] = useState("all"),
     [busy, loading] = useState(false),
     [note, notify] = useState("");
+  const [employeeLayout,setEmployeeLayout]=useState(false);
+  const [importStatus,setImportStatus]=useState("");
   const [source, setSource] = useState<Source | null>(null),
     [mapping, setMapping] = useState<string[]>([]),
     [stages, setStages] = useState<Record<string, string>>({});
@@ -113,6 +115,7 @@ export default function Workspace(p: Props) {
     if (!source) return null;
     try {
       const plan = convert(source, mapping, p.columns, p.today.slice(0, 4));
+      if(source.employeeLayout && importStatus) for(const row of plan.rows) row.values.status ||= importStatus;
       const unknown = [
         ...new Set(
           plan.rows
@@ -126,7 +129,7 @@ export default function Workspace(p: Props) {
     } catch (e) {
       return { rows: [], skipped: 0, unknown: [], error: String(e) };
     }
-  }, [source, mapping, p.columns, p.today, stages]);
+  }, [source, mapping, p.columns, p.today, stages, importStatus]);
   async function run(work: () => Promise<void>) {
     if (busy) return;
     loading(true);
@@ -231,11 +234,11 @@ export default function Workspace(p: Props) {
     .reduce(
       (sum, r) =>
         sum +
-        calcDeal(
+        (r.values.received?.trim() ? Number(r.values.received)-Number(r.values.paid) : calcDeal(
           Number(r.values.amount),
           Number(r.values.partnerRate),
           Number(r.values.clientRate),
-        ).fee,
+        ).fee),
       0,
     );
   return (
@@ -287,7 +290,8 @@ export default function Workspace(p: Props) {
                 if (file)
                   void run(async () => {
                     if (file.size > 5242880) throw Error("До 5 МБ");
-                    const s = await readWorkbook(await file.arrayBuffer());
+                    const s = await readWorkbook(await file.arrayBuffer(),employeeLayout);
+                    setImportStatus("");
                     setSource(s);
                     setMapping(restoreMap(s));
                     setStages({});
@@ -317,6 +321,7 @@ export default function Workspace(p: Props) {
           Обычная форма сделки
         </a>
       </div>
+      {p.create && <label><input type="checkbox" checked={employeeLayout} disabled={busy} onChange={e=>setEmployeeLayout(e.target.checked)}/> Формат сотрудника — 7 колонок без заголовка (включите перед выбором файла)</label>}
       {note && (
         <div role="status" className="notice">
           {note}
@@ -447,6 +452,8 @@ export default function Workspace(p: Props) {
       {preview && source && (
         <section className="card stack">
           <h2>Предпросмотр импорта</h2>
+          {source.employeeLayout && <><p>Получили и выплатили — точные плановые и фактические суммы. Дата без года использует текущий год системы. Пустая дата наследуется внутри блока. Название и материал берутся из клиента, дата платежей — из даты строки. Строки с пропусками или несовпадающим остатком остаются черновиками.</p><label>Статус импортируемых сделок<select disabled={busy} value={importStatus} onChange={e=>setImportStatus(e.target.value)}><option value="">Не выбран — оставить в черновиках</option>{Object.entries(DEAL_STATUSES).map(([k,v])=><option key={k} value={v}>{v}</option>)}</select></label></>}
+
           <p>
             Первый лист. Выберите соответствия столбцов. Пустые и служебные
             строки пропускаются.

@@ -1,4 +1,5 @@
 'use server';
+import {payRemainder} from '@/lib/deal-payments';
 import {insertDeal,setDealStatus,dealDates} from '@/lib/deal-write';
 import {editDeal,changePayment} from '@/lib/deal-edit';
 import { prisma } from '@/lib/db';
@@ -56,6 +57,14 @@ export async function restoreDeal(_state:State,fd:FormData):Promise<State>{
   });refresh(id);return{error:''};
  }catch(error){return{error:message(error)}}
 }
+export async function completePayment(_:State,fd:FormData):Promise<State>{
+ const u=await currentUser(),id=String(fd.get('dealId'));
+ try {
+  const date=String(fd.get('paidAt')||businessToday());parseCalendarDate(date);
+  await dealTransaction(tx=>payRemainder(tx,u,id,String(fd.get('direction')),new Date(`${date}T12:00:00+05:00`),String(fd.get('note')||'')||null));
+  refresh(id);revalidatePath('/workspace');return {error:''};
+ }catch(error){return {error:message(error)}}
+}
 export async function addPayment(_state:State,fd:FormData):Promise<State>{
  const u=await currentUser(),id=String(fd.get('dealId'));
  try {
@@ -81,7 +90,7 @@ export async function updateDealDetails(_:State,fd:FormData):Promise<State>{
  const u=await currentUser(),id=String(fd.get('dealId'));
  try{
   if(String(fd.get('partnerName')??'').trim()&&!fd.get('partnerId'))throw new Error('Выберите партнёра из списка или очистите поле.');
-  const input={...dealDates(fd),version:String(fd.get('version')),title:String(fd.get('title')??'').trim(),clientId:String(fd.get('clientId')??''),partnerId:String(fd.get('partnerId')??'')||null,assignedTo:String(fd.get('assignedTo')??''),amount:inputNumber(fd.get('amount')),partnerRate:inputNumber(fd.get('partnerRate')),clientRate:inputNumber(fd.get('clientRate'))};
+  const input={...(fd.has('received')?{received:inputNumber(fd.get('received')),paid:inputNumber(fd.get('paid'))}:{}),...dealDates(fd),version:String(fd.get('version')),title:String(fd.get('title')??'').trim(),clientId:String(fd.get('clientId')??''),partnerId:String(fd.get('partnerId')??'')||null,assignedTo:String(fd.get('assignedTo')??''),amount:inputNumber(fd.get('amount')),partnerRate:inputNumber(fd.get('partnerRate')),clientRate:inputNumber(fd.get('clientRate'))};
   for(const field of ['amount','partnerRate','clientRate'])if(!String(fd.get(field)??'').trim())throw new Error('Заполните сумму и оба процента.');
   await dealTransaction(tx=>editDeal(tx,u,id,input));refresh(id);return {error:''};
  }catch(e){return {error:message(e)};}

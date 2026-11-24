@@ -23,8 +23,11 @@ const aliases: Record<string, string> = {
   суммаснятых: "amount",
   суммаcнятых: "amount",
   название: "title",
+  дата: "dealDate", сняли: "amount", получили: "received", выплатили: "paid", остатокчистыми: "net",
+
 };
 export type Source = {
+  employeeLayout?: boolean;
   headers: string[];
   records: { line: number; cells: string[] }[];
   fingerprint: string;
@@ -45,7 +48,7 @@ function readCell(cell: Cell): string {
   }
   return String(v).trim();
 }
-export async function readWorkbook(buffer: ArrayBuffer): Promise<Source> {
+export async function readWorkbook(buffer: ArrayBuffer, employeeLayout = false): Promise<Source> {
   if (buffer.byteLength > 5 * 1024 * 1024)
     throw new Error("Максимальный размер XLSX — 5 МБ.");
   const { default: Excel } = await import("exceljs");
@@ -55,6 +58,22 @@ export async function readWorkbook(buffer: ArrayBuffer): Promise<Source> {
   if (!sheet) throw new Error("Пустая книга");
   if (sheet.rowCount > 15000 || sheet.columnCount > 120)
     throw new Error("До 15 000 строк и 120 колонок на лист.");
+  if(employeeLayout) {
+    const records: Source["records"] = [];
+    let date = "";
+    sheet.eachRow((row,line)=>{
+      const cells=Array.from({length:7},(_,i)=>readCell(row.getCell(i+1)));
+      if(!cells.some(Boolean)) return;
+      if(/недел|итого|оборот|прибыль/i.test(cells[0]) || norm(cells[0]) === "дата") {date="";return;}
+      if(cells[0]) date=cells[0];
+      if(!cells.slice(1).some(Boolean)) return;
+      cells[0] ||= date;
+      // Comments and totals to the right of the seven source columns are not deals.
+      records.push({line,cells});
+    });
+    const hash=await crypto.subtle.digest("SHA-256",buffer);
+    return {employeeLayout:true,headers:["Дата","Партнер","Клиент","Сняли","Получили","Выплатили","Остаток (чистыми)"],records,fingerprint:Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("")};
+  }
   const headers: string[] = [];
   sheet.getRow(1).eachCell((cell, i) => {
     headers[i - 1] = readCell(cell);
@@ -108,6 +127,13 @@ export function convert(
           ? calendar(v, year)
           : v;
     });
+    if(source.employeeLayout) {
+      for(const k of ["amount","received","paid","net"]) if(values[k]) values[k]=values[k].replace(/[\s\u00a0]/g,"").replace(",",".");
+      if(values.client === "-") values.client = "";
+      values.title ||= values.client ? `${values.client} · ${values.dealDate}` : "";
+      values.material ||= values.client || "";
+      values.transactionDate ||= values.dealDate;
+    }
     if (!meaningful(values)) {
       skipped++;
       continue;
@@ -145,7 +171,7 @@ export async function exportRows(rows: SheetRow[], columns: Column[]) {
         }
         return text;
       }),
-      money.every(Number.isFinite)
+      v.received?.trim() && v.paid?.trim() ? +(Number(v.received.replace(",","."))-Number(v.paid.replace(",","."))).toFixed(2) : money.every(Number.isFinite)
         ? calcDeal(money[0], money[1], money[2]).fee
         : "",
       r.key,

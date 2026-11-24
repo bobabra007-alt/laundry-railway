@@ -1,0 +1,1 @@
+ALTER TABLE "Deal" ADD COLUMN "amountsExplicit" BOOLEAN NOT NULL DEFAULT false;

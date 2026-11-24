@@ -151,6 +151,7 @@ model Deal {
   assignedTo String
   createdBy String
   amount Decimal @db.Decimal(18,2)
+  amountsExplicit Boolean @default(false)
   partnerRate Decimal @db.Decimal(6,2)
   clientRate Decimal @db.Decimal(6,2)
   partnerAmount Decimal @db.Decimal(18,2)

@@ -2,7 +2,7 @@ import type { Prisma } from "../../generated/prisma/client";
 import type { DealEditor } from "./deal-edit";
 import { hasPermission as can } from "./permissions";
 import { businessToday, parseCalendarDate } from "./dates";
-import { calcDeal, inputNumber } from "./money";
+import { calcDeal, calcAmounts, inputNumber } from "./money";
 import { lockDeal, ensureAllocations, reconcileDeal } from "./deal-ledger";
 import type { Status } from "./deal-status";
 
@@ -55,6 +55,9 @@ export async function insertDeal(
     clientRate > 100
   )
     throw new Error("Сумма должна быть положительной, проценты — от 0 до 100");
+  const explicit = fd.has("received") || fd.has("paid");
+  const received = inputNumber(fd.get("received")), paid = inputNumber(fd.get("paid"));
+  if (explicit && (!fd.get("received") || !fd.get("paid") || [received,paid].some(n=>n<0||n>1e12||Math.abs(n*100-Math.round(n*100))>.0001))) throw new Error("Укажите обе точные суммы до двух знаков");
   const dates = dealDates(fd);
   let clientId = String(fd.get("clientId") ?? ""),
     partnerId = String(fd.get("partnerId") ?? "") || null;
@@ -139,7 +142,8 @@ export async function insertDeal(
       amount,
       partnerRate,
       clientRate,
-      ...calcDeal(amount, partnerRate, clientRate),
+      ...explicit ? calcAmounts(received, paid) : calcDeal(amount, partnerRate, clientRate),
+      amountsExplicit: explicit,
       employeeCount: 4,
       allocationVersion: 1,
       status: "NEW",
@@ -160,7 +164,7 @@ export async function insertDeal(
       action: "CREATE",
       entity: "deal",
       entityId: d.id,
-      payload: { amount, partnerRate, clientRate },
+      payload: { amount, partnerRate, clientRate, amountsExplicit:explicit, ...(explicit?{received,paid}:{}) },
     },
   });
   return d.id;

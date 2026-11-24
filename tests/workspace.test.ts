@@ -70,3 +70,27 @@ test("xlsx round trip preserves field values, strings with leading zeros and ver
   assert.equal(result.values.note, r.values.note);
   assert.equal(result.dealVersion, r.dealVersion);
 });
+
+test("seven-column workbook handles week labels, inherited dates, formulas and missing amounts", async()=>{
+ const {default:Excel}=await import('exceljs'); const book=new Excel.Workbook(),s=book.addWorksheet('Employee');
+ s.addRow(['3 НЕДЕЛЯ']);
+ s.addRow(['16.11','Partner','Client',1135,908,794,{formula:'E2-F2',result:114},'', 'Оборот за неделю',61471]);
+ s.addRow(['','Partner','Second',600,420,240,180]);
+ s.addRow(['17.11','Partner','Third',2197,1100,879,221]);
+ s.addRow(['18.11','Partner','-',2000,1160,0,1160]);
+ s.addRow(['','Partner','Missing',null,null,1335,-1335]);
+ s.addRow(['4 НЕДЕЛЯ']);s.addRow(['','Partner','No date',100,90,80,10]);
+ const source=await readWorkbook(await book.xlsx.writeBuffer() as ArrayBuffer,true);
+ const result=convert(source,defaultMap(source.headers,baseColumns),baseColumns,'2026');
+ assert.equal(result.rows.length,6);
+ assert.equal(result.rows[1].values.dealDate,'2026-11-16');
+ assert.equal(result.rows[5].values.dealDate,'');
+ assert.equal(result.rows[0].values.net,'114');
+ assert.equal(result.rows[2].values.received,'1100');
+ const full={...result.rows[2].values,status:'Завершена'};
+ assert.deepEqual(issues(full,baseColumns),[]);
+ assert.ok(issues({...full,net:'220'},baseColumns).some(x=>x.includes('Остаток')));
+ assert.ok(issues({...result.rows[3].values,status:'Завершена'},baseColumns).includes('Клиент'));
+ assert.ok(issues({...result.rows[4].values,status:'Завершена'},baseColumns).includes('Получили'));
+ assert.ok(!issues({...full,paid:'0',net:'1100'},baseColumns).length);
+});

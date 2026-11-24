@@ -26,6 +26,7 @@ test('upgrade and financial workflows on isolated PostgreSQL',async t=>{
   assert.deepEqual((await db.query(`SELECT to_jsonb(p) - 'deletedAt' - 'updatedAt' AS row FROM "DealPayment" p`)).rows,paymentSnapshot.rows);
   assert.deepEqual((await db.query(`SELECT row_to_json(p) AS row FROM "EmployeeLedgerEntry" p ORDER BY id`)).rows,ledgerSnapshot.rows);
  });
+ await db.exec(await readFile("prisma/migrations/20261124090000_exact_amounts/migration.sql","utf8"));
  const server=new PGLiteSocketServer({db,host:'127.0.0.1',port:54339});await server.start();
  const prisma=new PrismaClient({adapter:new PrismaPg({connectionString:'postgresql://fixture:fixture@127.0.0.1:54339/postgres',max:1})});
  const transaction=<T,>(fn:(tx:any)=>Promise<T>)=>prisma.$transaction(fn,{isolationLevel:'Serializable',timeout:20000});
@@ -125,6 +126,66 @@ test('upgrade and financial workflows on isolated PostgreSQL',async t=>{
    assert.equal(await prisma.deal.count(),count+1);
    assert.equal(Number((await prisma.deal.findUniqueOrThrow({where:{id:saved.dealId}})).fee),180);
    await assert.rejects(transaction(tx=>storeSheetRow(tx,{id:'guest',role:'USER',isReadOnly:true,permissions:[]},{...row,key:'another',version:0})),/прав/);
+ });
+
+ await t.test('exact Excel amounts, atomic payments, missing data and repeated import',async()=>{
+   const {storeSheetRow}=await import('../../src/lib/workspace-store');
+   const row={key:'exact-excel',version:0,dealId:'',dealVersion:'',values:{title:'Exact',client:'Client',partner:'Без партнёра',status:'Завершена',material:'Client',transactionDate:'2026-11-17',dealDate:'2026-11-17',amount:'2197',received:'1100',paid:'879',net:'221'}};
+   const saved=await transaction(tx=>storeSheetRow(tx,admin,row));
+   let d=await prisma.deal.findUniqueOrThrow({where:{id:saved.dealId}});
+   assert.equal(d.amountsExplicit,true);assert.equal(Number(d.partnerAmount),1100);assert.equal(Number(d.clientAmount),879);assert.equal(Number(d.fee),221);
+   assert.equal(await prisma.dealPayment.count({where:{dealId:d.id}}),2);
+   await assert.rejects(transaction(tx=>storeSheetRow(tx,admin,row)),/изменена/);
+   assert.equal(await prisma.dealPayment.count({where:{dealId:d.id}}),2);
+   await transaction(tx=>storeSheetRow(tx,admin,{...row,...saved,values:{...row.values,title:'Renamed exact'}}));
+   assert.equal(await prisma.dealPayment.count({where:{dealId:d.id}}),2);
+   d=await prisma.deal.findUniqueOrThrow({where:{id:d.id}});
+   await transaction(tx=>editDeal(tx,admin,d.id,{...input(),version:d.updatedAt.toISOString(),title:d.title,amount:2197,partnerRate:0,clientRate:0,received:1101,paid:879}));
+   assert.equal(Number((await prisma.deal.findUniqueOrThrow({where:{id:d.id}})).fee),222);
+   assert.equal(await prisma.dealPayment.count({where:{dealId:d.id}}),2);
+   const bad=await transaction(tx=>storeSheetRow(tx,admin,{...row,key:'bad-excel',values:{...row.values,net:'220'}}));assert.equal(bad.dealId,'');
+   const missing=await transaction(tx=>storeSheetRow(tx,admin,{...row,key:'missing-excel',values:{...row.values,received:''}}));assert.equal(missing.dealId,'');
+   const before=await prisma.deal.count();
+   await assert.rejects(transaction(tx=>storeSheetRow(tx,{id:'guest',role:'USER',isReadOnly:true,permissions:[]},{...row,key:'forbidden-excel'})),/прав/);
+   assert.equal(await prisma.deal.count(),before);
+ });
+ await t.test('full payment records only remainder, ignores deleted payments and is repeat-safe',async()=>{
+   const {payRemainder}=await import('../../src/lib/deal-payments');
+   const d=await prisma.deal.create({data:{title:'Remainder',clientId:'client',assignedTo:'admin',createdBy:'admin',amount:1000,partnerRate:90,clientRate:80,...calcDeal(1000,90,80)}});
+   const date=new Date('2026-11-24T07:00Z');
+   await prisma.dealPayment.create({data:{dealId:d.id,direction:'PARTNER_TO_US',amount:100,createdBy:'admin'}});
+   await prisma.dealPayment.create({data:{dealId:d.id,direction:'PARTNER_TO_US',amount:300,createdBy:'admin',deletedAt:date}});
+   assert.equal(await transaction(tx=>payRemainder(tx,admin,d.id,'PARTNER_TO_US',date)),800);
+   assert.equal(await transaction(tx=>payRemainder(tx,admin,d.id,'PARTNER_TO_US',date)),0);
+   assert.equal(await transaction(tx=>payRemainder(tx,admin,d.id,'US_TO_CLIENT',date)),800);
+   assert.equal(await transaction(tx=>payRemainder(tx,admin,d.id,'US_TO_CLIENT',date)),0);
+   assert.equal(await prisma.dealPayment.count({where:{dealId:d.id,deletedAt:null}}),3);
+   await assert.rejects(transaction(tx=>payRemainder(tx,{...admin,isReadOnly:true},d.id,'PARTNER_TO_US',date)),/права/);
+   await assert.rejects(transaction(tx=>payRemainder(tx,{id:'third',role:'USER',isReadOnly:false,permissions:[{key:'deals.edit_own',enabled:true}]},d.id,'PARTNER_TO_US',date)),/права/);
+   await assert.rejects(transaction(tx=>payRemainder(tx,admin,d.id,'BAD',date)),/тип/);
+   await prisma.deal.update({where:{id:d.id},data:{deletedAt:date}});
+   await assert.rejects(transaction(tx=>payRemainder(tx,admin,d.id,'PARTNER_TO_US',date)),/архив/);
+ });
+ if(process.env.IMPORT_TEST_FILE) await t.test('provided workbook imports atomically and matches source totals',async()=>{
+   const {readWorkbook,convert,defaultMap}=await import('../../src/lib/workspace-excel');
+   const {baseColumns,issues}=await import('../../src/lib/workspace');
+   const {storeSheetRow}=await import('../../src/lib/workspace-store');
+   const bytes=await readFile(process.env.IMPORT_TEST_FILE!);
+   const source=await readWorkbook(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),true);
+   const rows=convert(source,defaultMap(source.headers,baseColumns),baseColumns,'2026').rows;
+   const imported=[];let drafts=0;
+   for(const r of rows){r.values.status='Завершена';const saved=await transaction(tx=>storeSheetRow(tx,admin,r));if(saved.dealId) imported.push(saved.dealId);else drafts++;}
+   const expected=rows.filter(r=>!issues(r.values,baseColumns).length);
+   assert.ok(rows.length>0);assert.equal(imported.length,expected.length);assert.equal(drafts,rows.length-expected.length);
+   const deals=await prisma.deal.findMany({where:{id:{in:imported}}});
+   const totals=deals.reduce((t,d)=>({amount:t.amount+Number(d.amount),received:t.received+Number(d.partnerAmount),paid:t.paid+Number(d.clientAmount),net:t.net+Number(d.fee)}),{amount:0,received:0,paid:0,net:0});
+   const sourceTotals=expected.reduce((t,r)=>({amount:t.amount+Number(r.values.amount),received:t.received+Number(r.values.received),paid:t.paid+Number(r.values.paid),net:t.net+Number(r.values.net)}),{amount:0,received:0,paid:0,net:0});
+   assert.deepEqual(totals,sourceTotals);
+   const expectedPayments=expected.reduce((n,r)=>n+Number(Number(r.values.received)>0)+Number(Number(r.values.paid)>0),0);
+   assert.equal(await prisma.dealPayment.count({where:{dealId:{in:imported}}}),expectedPayments);
+   for(const r of rows) await assert.rejects(transaction(tx=>storeSheetRow(tx,admin,r)),/изменена/);
+   assert.equal(await prisma.dealPayment.count({where:{dealId:{in:imported}}}),expectedPayments);
+   console.log('Provided workbook verified against source rows and totals');
  });
  }finally{await prisma.$disconnect();await server.stop();await db.close();}
 });

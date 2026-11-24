@@ -1,4 +1,5 @@
 import { DEAL_STATUSES, type Status } from "./deal-status";
+import { round2 } from "./money";
 import { parseCalendarDate } from "./dates";
 
 export type Values = Record<string, string>;
@@ -35,6 +36,9 @@ export const baseColumns: Column[] = [
   shared: !["material", "transactionDate"].includes(key),
 }));
 
+baseColumns.push(...[
+  ["received", "Получили"], ["paid", "Выплатили"], ["net", "Остаток (чистыми)"],
+].map(([key,name])=>({key,name,kind:"number",required:false,shared:false})));
 export const noPartner = "Без партнёра";
 export function calendar(value: string, year: string) {
   const match = /^(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?$/.exec(value.trim());
@@ -55,7 +59,9 @@ export function statusCode(value: string): Status | undefined {
 }
 export function issues(values: Values, columns: Column[]) {
   const errors: string[] = [];
+  const exact = !!(values.received?.trim() || values.paid?.trim() || values.net?.trim());
   for (const c of columns) {
+    if(exact && ["partnerRate","clientRate"].includes(c.key)) continue;
     const v = values[c.key]?.trim() || "";
     if (!v) {
       if (c.required) errors.push(c.name);
@@ -83,6 +89,12 @@ export function issues(values: Values, columns: Column[]) {
     if (c.kind === "check" && !["Да", "Нет"].includes(v))
       errors.push(c.name + " (Да/Нет)");
   }
+  if(exact) {
+    for(const k of ["received","paid","net"]) if(!values[k]?.trim()) errors.push(columns.find(c=>c.key===k)?.name||k);
+    const [received,paid,net]=["received","paid","net"].map(k=>Number((values[k]||"").replace(",",".")));
+    if(received<0||paid<0||received>1e12||paid>1e12) errors.push("Суммы получения и выплаты должны быть неотрицательными");
+    if(round2(received-paid)!==round2(net)) errors.push("Остаток не совпадает с получением минус выплатой");
+  }
   return errors;
 }
 export function meaningful(values: Values) {
@@ -91,6 +103,10 @@ export function meaningful(values: Values) {
   );
 }
 export function fromDeal(d: {
+  amountsExplicit?: boolean;
+  partnerAmount?: unknown;
+  clientAmount?: unknown;
+  fee?: unknown;
   title: string;
   client: { name: string };
   partner: { name: string } | null;
@@ -101,6 +117,7 @@ export function fromDeal(d: {
   status: Status;
 }): Values {
   return {
+    ...(d.amountsExplicit ? {received:String(d.partnerAmount),paid:String(d.clientAmount),net:String(d.fee)} : {}),
     title: d.title,
     client: d.client.name,
     partner: d.partner?.name || noPartner,

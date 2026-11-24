@@ -7,6 +7,9 @@ export function splitEmployeeShare(total: number) {
 }
 export function calcDeal(amount: number, partnerRate: number, clientRate: number) {
   const partnerAmount = round2(amount * partnerRate / 100), clientAmount = round2(amount * clientRate / 100);
+  return calcAmounts(partnerAmount, clientAmount);
+}
+export function calcAmounts(partnerAmount: number, clientAmount: number) {
   const fee = round2(partnerAmount - clientAmount), companyShare = round2(fee * .75);
   const employeesShare = round2(fee - companyShare), perEmployeeShare = round2(employeesShare / EMPLOYEE_COUNT);
   return {partnerAmount, clientAmount, fee, companyShare, employeesShare, perEmployeeShare};
