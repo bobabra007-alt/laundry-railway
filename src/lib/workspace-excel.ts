@@ -128,6 +128,9 @@ export function convert(
           : v;
     });
     if(source.employeeLayout) {
+      values.status = "Завершена";
+      values.partnerRate = "0";
+      values.clientRate = "0";
       for(const k of ["amount","received","paid","net"]) if(values[k]) values[k]=values[k].replace(/[\s\u00a0]/g,"").replace(",",".");
       if(values.client === "-") values.client = "";
       values.title ||= values.client ? `${values.client} · ${values.dealDate}` : "";

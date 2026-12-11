@@ -174,7 +174,7 @@ test('upgrade and financial workflows on isolated PostgreSQL',async t=>{
    const source=await readWorkbook(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),true);
    const rows=convert(source,defaultMap(source.headers,baseColumns),baseColumns,'2026').rows;
    const imported=[];let drafts=0;
-   for(const r of rows){r.values.status='Завершена';const saved=await transaction(tx=>storeSheetRow(tx,admin,r));if(saved.dealId) imported.push(saved.dealId);else drafts++;}
+   for(const r of rows){assert.equal(r.values.status,'Завершена');assert.equal(r.values.partnerRate,'0');assert.equal(r.values.clientRate,'0');const saved=await transaction(tx=>storeSheetRow(tx,admin,r));if(saved.dealId) imported.push(saved.dealId);else drafts++;}
    const expected=rows.filter(r=>!issues(r.values,baseColumns).length);
    assert.ok(rows.length>0);assert.equal(imported.length,expected.length);assert.equal(drafts,rows.length-expected.length);
    const deals=await prisma.deal.findMany({where:{id:{in:imported}}});

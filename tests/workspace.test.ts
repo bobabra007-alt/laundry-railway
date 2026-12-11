@@ -87,7 +87,10 @@ test("seven-column workbook handles week labels, inherited dates, formulas and m
  assert.equal(result.rows[5].values.dealDate,'');
  assert.equal(result.rows[0].values.net,'114');
  assert.equal(result.rows[2].values.received,'1100');
- const full={...result.rows[2].values,status:'Завершена'};
+ assert.equal(result.rows[2].values.status,'Завершена');
+ assert.equal(result.rows[2].values.partnerRate,'0');
+ assert.equal(result.rows[2].values.clientRate,'0');
+ const full=result.rows[2].values;
  assert.deepEqual(issues(full,baseColumns),[]);
  assert.ok(issues({...full,net:'220'},baseColumns).some(x=>x.includes('Остаток')));
  assert.ok(issues({...result.rows[3].values,status:'Завершена'},baseColumns).includes('Клиент'));
