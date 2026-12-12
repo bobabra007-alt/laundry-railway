@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { currentUser, can, requireWritable } from "@/lib/access";
 import { dealTransaction } from "@/lib/deal-ledger";
-import { storeSheetRow } from "@/lib/workspace-store";
+import { removeDrafts, storeSheetRow } from "@/lib/workspace-store";
 import { baseColumns } from "@/lib/workspace";
 
 const input = z.object({
@@ -95,4 +95,19 @@ export async function changeField(id: string, raw: unknown) {
   });
   if (!result.count) throw new Error("Поле недоступно");
   revalidatePath("/workspace");
+}
+
+export async function deleteDrafts(raw: unknown) {
+  const u = await currentUser();
+  requireWritable(u);
+  if (!can(u, "deals.create")) throw new Error("Нет права изменять черновики");
+  const selection = z.array(input.pick({ key: true, version: true })).min(1).max(15000).parse(raw);
+  try {
+    await dealTransaction(tx => removeDrafts(tx, u.id, selection));
+  } catch (err) {
+    if (err instanceof Error && err.message === "STALE_DRAFT_SELECTION") return false;
+    throw err;
+  }
+  revalidatePath("/workspace");
+  return true;
 }

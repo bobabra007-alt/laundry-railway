@@ -183,3 +183,18 @@ export async function storeSheetRow(
     missing,
   };
 }
+
+// Run inside one transaction so a stale selection rolls back the whole batch.
+export async function removeDrafts(
+  tx: Prisma.TransactionClient,
+  ownerId: string,
+  selection: Pick<SheetRow, "key" | "version">[],
+) {
+  for (let i = 0; i < selection.length; i += 250) {
+    const batch = selection.slice(i, i + 250);
+    const result = await tx.workspaceRow.deleteMany({
+      where: { ownerId, dealId: null, OR: batch.map(({key, version}) => ({key, version})) },
+    });
+    if (result.count !== batch.length) throw new Error("STALE_DRAFT_SELECTION");
+  }
+}

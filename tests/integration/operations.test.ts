@@ -166,6 +166,21 @@ test('upgrade and financial workflows on isolated PostgreSQL',async t=>{
    await prisma.deal.update({where:{id:d.id},data:{deletedAt:date}});
    await assert.rejects(transaction(tx=>payRemainder(tx,admin,d.id,'PARTNER_TO_US',date)),/архив/);
  });
+ await t.test('bulk draft removal is atomic, versioned and owner-scoped',async()=>{
+   const {removeDrafts}=await import('../../src/lib/workspace-store');
+   const entries=[{key:'bulk-a',version:1},{key:'bulk-b',version:1}];
+   await prisma.workspaceRow.createMany({data:[
+     ...entries.map(r=>({...r,ownerId:'member',values:{}})),
+     {ownerId:'third',key:'bulk-c',values:{}},
+     {ownerId:'member',key:'bulk-linked',dealId:'legacy-deal',values:{}},
+   ]});
+   for(const bad of [{key:'bulk-c',version:1},{key:'bulk-linked',version:1},{key:'bulk-b',version:2}]){
+     await assert.rejects(transaction(tx=>removeDrafts(tx,'member',[entries[0],bad])),/STALE_DRAFT_SELECTION/);
+   }
+   assert.equal(await prisma.workspaceRow.count({where:{key:{startsWith:'bulk-'}}}),4);
+   await transaction(tx=>removeDrafts(tx,'member',entries));
+   assert.equal(await prisma.workspaceRow.count({where:{key:{startsWith:'bulk-'}}}),2);
+ });
  if(process.env.IMPORT_TEST_FILE) await t.test('provided workbook imports atomically and matches source totals',async()=>{
    const {readWorkbook,convert,defaultMap,employeeImportRows}=await import('../../src/lib/workspace-excel');
    const {baseColumns,issues}=await import('../../src/lib/workspace');

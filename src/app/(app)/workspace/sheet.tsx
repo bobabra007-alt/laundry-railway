@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { addField, changeField, saveRow } from "./actions";
+import { addField, changeField, deleteDrafts, saveRow } from "./actions";
 import { DEAL_STATUSES } from "@/lib/deal-status";
 import {
   baseColumns,
@@ -46,6 +46,7 @@ export default function Workspace(p: Props) {
     [stages, setStages] = useState<Record<string, string>>({});
   const [order, setOrder] = useState<string[]>([]),
     [hidden, setHidden] = useState<string[]>([]);
+  const [selected, select] = useState(new Set<string>());
   const [search, setSearch] = useState("");
   const [cell, setCell] = useState<{
     row: SheetRow;
@@ -86,7 +87,7 @@ export default function Workspace(p: Props) {
     );
     router.refresh();
   }
-  useEffect(() => setRows(p.initial), [p.initial]);
+  useEffect(() => { setRows(p.initial); select(new Set()); }, [p.initial]);
   const prefKey = "laundra-table-columns-" + p.owner;
   useEffect(() => {
     try {
@@ -112,6 +113,26 @@ export default function Workspace(p: Props) {
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
+  const drafts = p.create ? filtered.filter(r => !r.dealId) : [];
+  const chosen = drafts.filter(r => selected.has(r.key));
+  async function removeSelected() {
+    if (!chosen.length || !window.confirm(
+      "Удалить выбранные черновики (" + chosen.length + ")? Отменить удаление нельзя."
+    )) return;
+    const deleted = await deleteDrafts(chosen.map(({key, version}) => ({key, version})));
+    select(new Set());
+    if (deleted) {
+      const keys = new Set(chosen.map(r => r.key));
+      setRows(old => old.filter(r => !keys.has(r.key)));
+      if (editor && keys.has(editor.key)) setEditor(null);
+      if (cell && keys.has(cell.row.key)) setCell(null);
+      setSource(null);
+      notify("Удалено черновиков: " + chosen.length);
+    } else {
+      notify("Список изменился. Ничего не удалено. Проверьте выбор ещё раз.");
+    }
+    router.refresh();
+  }
   const preview = useMemo(() => {
     if (!source) return null;
     try {
@@ -683,7 +704,7 @@ export default function Workspace(p: Props) {
           <button
             className={"chip " + (k === tab ? "active" : "")}
             key={k}
-            onClick={() => setTab(k)}
+            onClick={() => { setTab(k); select(new Set()); }}
           >
             {n}
           </button>
@@ -692,9 +713,22 @@ export default function Workspace(p: Props) {
           aria-label="Поиск по таблице"
           placeholder="Поиск по строкам"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => { setSearch(e.target.value); select(new Set()); }}
         />
       </div>
+      {drafts.length > 0 && (
+        <div className="quick-links">
+          <label className="chip">
+            <input type="checkbox" disabled={busy} checked={chosen.length === drafts.length}
+              onChange={e => select(new Set(e.target.checked ? drafts.map(r => r.key) : []))} />
+            Выбрать все черновики в списке ({drafts.length})
+          </label>
+          <button className="chip" style={{color: "#b42318"}} disabled={busy || !chosen.length}
+            onClick={() => run(removeSelected)}>
+            Удалить выбранные ({chosen.length})
+          </button>
+        </div>
+      )}
       <div className="table-scroll">
         <table className="table">
           <thead>
@@ -712,7 +746,18 @@ export default function Workspace(p: Props) {
                   {r.dealId ? (
                     <a href={"/deals/" + r.dealId}>Открыть сделку ↗</a>
                   ) : (
-                    <b>Черновик</b>
+                    <label>
+                      {p.create && <input type="checkbox" disabled={busy}
+                        checked={selected.has(r.key)}
+                        aria-label={"Выбрать черновик " + (r.values.title || r.values.client || r.key)}
+                        onChange={e => {
+                          const next = new Set(selected);
+                          if (e.target.checked) next.add(r.key);
+                          else next.delete(r.key);
+                          select(next);
+                        }} />}
+                      <b>Черновик</b>
+                    </label>
                   )}
                   {(r.dealId ? p.edit : p.create) && (
                     <button
