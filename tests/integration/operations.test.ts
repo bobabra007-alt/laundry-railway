@@ -167,17 +167,32 @@ test('upgrade and financial workflows on isolated PostgreSQL',async t=>{
    await assert.rejects(transaction(tx=>payRemainder(tx,admin,d.id,'PARTNER_TO_US',date)),/архив/);
  });
  if(process.env.IMPORT_TEST_FILE) await t.test('provided workbook imports atomically and matches source totals',async()=>{
-   const {readWorkbook,convert,defaultMap}=await import('../../src/lib/workspace-excel');
+   const {readWorkbook,convert,defaultMap,employeeImportRows}=await import('../../src/lib/workspace-excel');
    const {baseColumns,issues}=await import('../../src/lib/workspace');
    const {storeSheetRow}=await import('../../src/lib/workspace-store');
    const bytes=await readFile(process.env.IMPORT_TEST_FILE!);
-   const source=await readWorkbook(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),true);
-   const rows=convert(source,defaultMap(source.headers,baseColumns),baseColumns,'2026').rows;
+   const source=await readWorkbook(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),!process.env.TEST_REIMPORT);
+   let rows=convert(source,defaultMap(source.headers,baseColumns),baseColumns,'2026').rows;
+   if (process.env.TEST_REIMPORT) {
+     assert.ok(source.employeeLayout);
+     const previous=[];
+     for (const row of rows) {
+       const {client,partner}=row.values;
+       const draft={...row,values:{client,partner}};
+       const saved=await transaction(tx=>storeSheetRow(tx,admin,draft));
+       assert.ok(!saved.dealId);
+       previous.push({...draft,...saved});
+     }
+     const repaired=employeeImportRows(rows,previous);
+     assert.equal(repaired.length,rows.length);
+     rows=repaired;
+   }
    const imported=[];let drafts=0;
    for(const r of rows){assert.equal(r.values.status,'Завершена');assert.equal(r.values.partnerRate,'0');assert.equal(r.values.clientRate,'0');const saved=await transaction(tx=>storeSheetRow(tx,admin,r));if(saved.dealId) imported.push(saved.dealId);else drafts++;}
    const expected=rows.filter(r=>!issues(r.values,baseColumns).length);
    assert.ok(rows.length>0);assert.equal(imported.length,expected.length);assert.equal(drafts,rows.length-expected.length);
    const deals=await prisma.deal.findMany({where:{id:{in:imported}}});
+   assert.ok(deals.every(d=>d.status==="COMPLETED" && Number(d.partnerRate)===0 && Number(d.clientRate)===0));
    const totals=deals.reduce((t,d)=>({amount:t.amount+Number(d.amount),received:t.received+Number(d.partnerAmount),paid:t.paid+Number(d.clientAmount),net:t.net+Number(d.fee)}),{amount:0,received:0,paid:0,net:0});
    const sourceTotals=expected.reduce((t,r)=>({amount:t.amount+Number(r.values.amount),received:t.received+Number(r.values.received),paid:t.paid+Number(r.values.paid),net:t.net+Number(r.values.net)}),{amount:0,received:0,paid:0,net:0});
    assert.deepEqual(totals,sourceTotals);
@@ -185,7 +200,7 @@ test('upgrade and financial workflows on isolated PostgreSQL',async t=>{
    assert.equal(await prisma.dealPayment.count({where:{dealId:{in:imported}}}),expectedPayments);
    for(const r of rows) await assert.rejects(transaction(tx=>storeSheetRow(tx,admin,r)),/изменена/);
    assert.equal(await prisma.dealPayment.count({where:{dealId:{in:imported}}}),expectedPayments);
-   console.log('Provided workbook verified against source rows and totals');
+   console.log('Verified workbook',imported.length,drafts,totals,expectedPayments);
  });
  }finally{await prisma.$disconnect();await server.stop();await db.close();}
 });

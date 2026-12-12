@@ -6,6 +6,7 @@ import {
   exportRows,
   convert,
   defaultMap,
+  employeeImportRows,
 } from "../src/lib/workspace-excel";
 
 test("employee layout preserves material and zero rates and skips date-only rows", () => {
@@ -96,4 +97,31 @@ test("seven-column workbook handles week labels, inherited dates, formulas and m
  assert.ok(issues({...result.rows[3].values,status:'Завершена'},baseColumns).includes('Клиент'));
  assert.ok(issues({...result.rows[4].values,status:'Завершена'},baseColumns).includes('Получили'));
  assert.ok(!issues({...full,paid:'0',net:'1100'},baseColumns).length);
+});
+
+test("report headers select exact payments automatically and repair only unchanged drafts", async () => {
+  const {default: Excel} = await import("exceljs");
+  const book = new Excel.Workbook();
+  const sheet = book.addWorksheet("Report");
+  sheet.addRow(["Дата","Партнер","Клиент","Сумма","Получено от партнера","Клиенту","Прибыль"]);
+  sheet.addRow([new Date("2026-12-01"),"A","B",100,90,80,10]);
+  sheet.addRow([null,"C","D",3640,2334,1820,{formula:"E3-F3",result:514}]);
+  const source = await readWorkbook(await book.xlsx.writeBuffer() as ArrayBuffer);
+  assert.equal(source.employeeLayout, true);
+  const {rows} = convert(source, defaultMap(source.headers, baseColumns), baseColumns, "2026");
+  assert.equal(rows.length, 2);
+  const row = rows[1];
+  assert.deepEqual(row.values, {
+    partner:"C",client:"D",dealDate:"2026-12-01",transactionDate:"2026-12-01",
+    title:"D · 2026-12-01",material:"D",status:"Завершена",partnerRate:"0",clientRate:"0",
+    amount:"3640",received:"2334",paid:"1820",net:"514",
+  });
+  const draft = {...row,version:1,values:{client:"D",partner:"C",note:"keep"}};
+  const [fixed] = employeeImportRows([row],[draft]);
+  assert.deepEqual(fixed.values,{...row.values,note:"keep"});
+  assert.equal(fixed.version, 1);
+  for (const prior of [fixed,{...draft,version:2},{...draft,dealId:"existing"},
+    {...draft,values:{...draft.values,amount:"12"}}]) {
+    assert.deepEqual(employeeImportRows([row],[prior]),[]);
+  }
 });

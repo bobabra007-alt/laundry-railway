@@ -26,6 +26,14 @@ const aliases: Record<string, string> = {
   дата: "dealDate", сняли: "amount", получили: "received", выплатили: "paid", остатокчистыми: "net",
 
 };
+const employeeHeaders = ["Дата", "Партнер", "Клиент", "Сняли", "Получили", "Выплатили", "Остаток (чистыми)"];
+export const employeeKeys = ["dealDate", "partner", "client", "amount", "received", "paid", "net"];
+const reportHeaders = [
+  ["дата"], ["партнер"], ["клиент"], ["сняли", "сумма"],
+  ["получили", "полученоотпартнера"], ["выплатили", "клиенту"],
+  ["остатокчистыми", "осталось", "прибыль"],
+];
+
 export type Source = {
   employeeLayout?: boolean;
   headers: string[];
@@ -58,10 +66,22 @@ export async function readWorkbook(buffer: ArrayBuffer, employeeLayout = false):
   if (!sheet) throw new Error("Пустая книга");
   if (sheet.rowCount > 15000 || sheet.columnCount > 120)
     throw new Error("До 15 000 строк и 120 колонок на лист.");
-  if(employeeLayout) {
+  // Require the entire signature so a regular workspace export stays editable.
+  let headerLine = 1;
+  while (headerLine < sheet.rowCount && headerLine < 20) {
+    const row = sheet.getRow(headerLine);
+    const first = readCell(row.getCell(1));
+    if ((first && !/недел/i.test(first)) || row.actualCellCount > 1) break;
+    headerLine++;
+  }
+  const header = sheet.getRow(headerLine);
+  const labels = employeeHeaders.map((_, i) => readCell(header.getCell(i + 1)));
+  const report = reportHeaders.every((names, i) => names.includes(norm(labels[i])));
+  if (employeeLayout || report) {
     const records: Source["records"] = [];
     let date = "";
     sheet.eachRow((row,line)=>{
+      if (report && line <= headerLine) return;
       const cells=Array.from({length:7},(_,i)=>readCell(row.getCell(i+1)));
       if(!cells.some(Boolean)) return;
       if(/недел|итого|оборот|прибыль/i.test(cells[0]) || norm(cells[0]) === "дата") {date="";return;}
@@ -72,7 +92,7 @@ export async function readWorkbook(buffer: ArrayBuffer, employeeLayout = false):
       records.push({line,cells});
     });
     const hash=await crypto.subtle.digest("SHA-256",buffer);
-    return {employeeLayout:true,headers:["Дата","Партнер","Клиент","Сняли","Получили","Выплатили","Остаток (чистыми)"],records,fingerprint:Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("")};
+    return {employeeLayout:true,headers:report ? labels : employeeHeaders,records,fingerprint:Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("")};
   }
   const headers: string[] = [];
   sheet.getRow(1).eachCell((cell, i) => {
@@ -94,6 +114,7 @@ export async function readWorkbook(buffer: ArrayBuffer, employeeLayout = false):
   };
 }
 export function defaultMap(headers: string[], columns: Column[]) {
+  if (headers.length === 7 && reportHeaders.every((names, i) => names.includes(norm(headers[i] || "")))) return [...employeeKeys];
   return headers.map((h) =>
     meta.includes(h)
       ? h
@@ -102,6 +123,29 @@ export function defaultMap(headers: string[], columns: Column[]) {
         "",
   );
 }
+// Only repair untouched drafts of the identical file and physical line.
+export function employeeImportRows(incoming: SheetRow[], existing: SheetRow[]) {
+  const byKey = new Map(existing.map(row => [row.key, row]));
+  return incoming.flatMap(row => {
+    const prev = byKey.get(row.key);
+    if (!prev) return [row];
+    if (!row.key.startsWith("xlsx-") || prev.dealId || prev.version !== 1 ||
+        row.dealId || row.version) return [];
+    const values = { ...prev.values };
+    let changed = false;
+    for (const [key, value] of Object.entries(row.values)) {
+      if (!value?.trim()) continue;
+      if (values[key]?.trim()) {
+        if (values[key].trim() !== value.trim()) return [];
+      } else {
+        values[key] = value;
+        changed = true;
+      }
+    }
+    return changed ? [{ ...prev, values }] : [];
+  });
+}
+
 export function convert(
   source: Source,
   mapping: string[],

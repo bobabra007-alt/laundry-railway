@@ -14,6 +14,7 @@ import {
 import {
   convert,
   defaultMap,
+  employeeImportRows,
   exportRows,
   readWorkbook,
   type Source,
@@ -56,6 +57,7 @@ export default function Workspace(p: Props) {
   }
   function restoreMap(s: Source) {
     const standard = defaultMap(s.headers, p.columns);
+    if (s.employeeLayout) return standard;
     try {
       const saved = JSON.parse(
         localStorage.getItem(mapKey(s.headers)) || "null",
@@ -114,6 +116,11 @@ export default function Workspace(p: Props) {
     if (!source) return null;
     try {
       const plan = convert(source, mapping, p.columns, p.today.slice(0, 4));
+      if (source.employeeLayout) {
+        const pending = employeeImportRows(plan.rows, rows);
+        plan.skipped += plan.rows.length - pending.length;
+        plan.rows = pending;
+      }
       const unknown = [
         ...new Set(
           plan.rows
@@ -127,7 +134,7 @@ export default function Workspace(p: Props) {
     } catch (e) {
       return { rows: [], skipped: 0, unknown: [], error: String(e) };
     }
-  }, [source, mapping, p.columns, p.today, stages]);
+  }, [source, mapping, p.columns, p.today, stages, rows]);
   async function run(work: () => Promise<void>) {
     if (busy) return;
     loading(true);
@@ -154,7 +161,7 @@ export default function Workspace(p: Props) {
   }
   async function importRows() {
     if (!preview || preview.error) return;
-    if (source)
+    if (source && !source.employeeLayout)
       localStorage.setItem(mapKey(source.headers), JSON.stringify(mapping));
     let done = 0,
       drafts = 0,
@@ -318,7 +325,7 @@ export default function Workspace(p: Props) {
           Обычная форма сделки
         </a>
       </div>
-      {p.create && <label><input type="checkbox" checked={employeeLayout} disabled={busy} onChange={e=>setEmployeeLayout(e.target.checked)}/> Формат сотрудника — 7 колонок без заголовка (включите перед выбором файла)</label>}
+      {p.create && <label><input type="checkbox" checked={employeeLayout} disabled={busy} onChange={e=>setEmployeeLayout(e.target.checked)}/> Отчёт без заголовков — 7 колонок. Отчёт с заголовками распознаётся автоматически.</label>}
       {note && (
         <div role="status" className="notice">
           {note}
@@ -452,15 +459,16 @@ export default function Workspace(p: Props) {
           {source.employeeLayout && <><p>Получили и выплатили — точные плановые и фактические суммы. Дата без года использует текущий год системы. Пустая дата наследуется внутри блока. Название и материал берутся из клиента, дата платежей — из даты строки. Строки с пропусками или несовпадающим остатком остаются черновиками.</p><p>Статус автоматически — «Завершена», проценты — 0 / 0. Прибыль рассчитывается по точным суммам получения и выплаты.</p></>}
 
           <p>
-            Первый лист. Выберите соответствия столбцов. Пустые и служебные
-            строки пропускаются.
+            {source.employeeLayout
+              ? "Формат сотрудника. При повторной загрузке того же файла дополняются только неизменённые черновики. Готовые сделки и изменённые строки пропускаются."
+              : "Первый лист. Выберите соответствия столбцов. Пустые и служебные строки пропускаются."}
           </p>
           <div className="formgrid">
             {source.headers.map((h, i) => (
               <label className="field" key={i}>
                 {h}
                 <select
-                  disabled={busy}
+                  disabled={busy || source.employeeLayout}
                   value={mapping[i] || ""}
                   onChange={(e) =>
                     setMapping((old) =>
